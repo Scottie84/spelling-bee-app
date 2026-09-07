@@ -1,6 +1,8 @@
 import { chromium } from 'playwright';
 
-const url = 'file:///C:/dev/spellingbee/index.html';
+// The QA build (python build.py --qa) has no Supabase config, so seeding
+// here cannot wipe the live wordbook.
+const url = 'file:///C:/dev/spellingbee/index.qa.html';
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 412, height: 915 } }); // phone portrait
 

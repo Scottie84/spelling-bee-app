@@ -34,3 +34,7 @@ Thumbs.db
 
 # Built app (embeds API key) — never commit
 index.html
+index.qa.html
+
+.vercel
+.env*

@@ -17,7 +17,8 @@
  *   SnapEngine.addWords(words, group)
  *   SnapEngine.updateWord(id, patch)
  *   SnapEngine.deleteWord(id)
- *   SnapEngine.clearAll()
+ *   SnapEngine.clearAll({confirmRemoteWipe})
+ *   SnapEngine.storageBackend()
  *   SnapEngine.exportJSON()
  *   SnapEngine.importJSON(json)
  *   SnapEngine.extractWordsFromImage(dataUrlOrBase64, opts?)
@@ -500,7 +501,35 @@
   // clearAll
   // ---------------------------------------------------------------------------
 
-  async function clearAll() {
+  /**
+   * Which persistence layer init() picked: 'supabase' | 'indexeddb' |
+   * 'localstorage' | 'memory'. Exposed so tests and one-off scripts can refuse
+   * to run against the shared Supabase project.
+   */
+  function storageBackend() {
+    if (_useSB)  return 'supabase';
+    if (_useIDB) return 'indexeddb';
+    if (_useLST) return 'localstorage';
+    return 'memory';
+  }
+
+  /**
+   * Empty the wordbook.
+   *
+   * On Supabase this deletes every row of the shared table — for everyone, with
+   * no undo and no backup on the free plan. A QA run wiped the live wordbook
+   * this way once, so the remote path is opt-in: pass
+   * { confirmRemoteWipe: true }. Only the settings screen, behind its own
+   * confirm dialog, should do that; tests must run on a Supabase-less build.
+   */
+  async function clearAll(opts = {}) {
+    if (_useSB && opts.confirmRemoteWipe !== true) {
+      throw new Error(
+        '[SnapEngine] clearAll() on the Supabase backend would delete every ' +
+        'row of the shared wordbook. Pass { confirmRemoteWipe: true } only if ' +
+        'a human just asked for it; tests must use a build with no Supabase config.'
+      );
+    }
     await _clearStore();
   }
 
@@ -1328,6 +1357,7 @@ Rules:
     updateWord,
     deleteWord,
     clearAll,
+    storageBackend,
     exportJSON,
     importJSON,
     extractWordsFromImage,

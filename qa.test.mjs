@@ -6,6 +6,13 @@
  *
  * Uses Playwright + Chromium (headless). Network is mocked for most tests.
  * ONE real live API call is performed for the extraction smoke test.
+ *
+ * Runs against index.qa.html (`python build.py --qa`), which carries no
+ * Supabase config so the engine stores words in IndexedDB. This suite calls
+ * clearAll() on almost every test; against the normal build that wipes the
+ * shared production wordbook — which is how the real one was lost once. The
+ * QA build, the route block in openPage(), and SnapEngine's own
+ * confirmRemoteWipe guard are three independent layers stopping that.
  */
 
 import { chromium } from 'playwright';
@@ -14,7 +21,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const INDEX_HTML = `file:///${__dirname.replace(/\\/g, '/')}/index.html`;
+const QA_BUILD   = path.join(__dirname, 'index.qa.html');
+const INDEX_HTML = `file:///${QA_BUILD.replace(/\\/g, '/')}`;
 
 // ---------------------------------------------------------------------------
 // Test harness
@@ -87,6 +95,9 @@ async function mockExtraction(page, words) {
 
 async function openPage(browser) {
   const context = await browser.newContext();
+  // Last line of defence: even a stray request cannot reach the real database.
+  await context.route('**://*.supabase.co/**', route =>
+    route.abort('blockedbyclient'));
   const page = await context.newPage();
   const consoleErrors = [];
   page.on('console', msg => {
@@ -94,7 +105,29 @@ async function openPage(browser) {
   });
   await page.goto(INDEX_HTML, { waitUntil: 'networkidle' });
   await page.waitForSelector('#screen-home.active', { timeout: 5000 });
+  await assertNoSupabase(page);
   return { page, context, consoleErrors };
+}
+
+/**
+ * Abort the whole run if the page under test is wired to Supabase. Every test
+ * here wipes the wordbook, so touching the shared project destroys real data.
+ */
+async function assertNoSupabase(page) {
+  const state = await page.evaluate(() => ({
+    url:     (window.SNAP_CONFIG && window.SNAP_CONFIG.supabaseUrl) || '',
+    backend: window.SnapEngine.storageBackend
+               ? window.SnapEngine.storageBackend()
+               : 'unknown',
+  }));
+  if (state.url || state.backend === 'supabase') {
+    throw new Error(
+      'REFUSING TO RUN: the page under test is connected to Supabase ' +
+      '(backend=' + state.backend + ', url=' + (state.url || '(none)') + '). ' +
+      'This suite calls clearAll() repeatedly and would delete the live ' +
+      'wordbook. Build the QA page with "python build.py --qa" and re-run.'
+    );
+  }
 }
 
 // Helper: wait for modal to close (checks class, not visibility)
@@ -1102,14 +1135,15 @@ async function testKidUXAndA11y(browser) {
   const keyInVisibleText = /sk-or/.test(bodyText);
   ok('API key not in visible body text', !keyInVisibleText);
 
-  // 12g: No external network requests other than OpenRouter and Supabase
-  // (Supabase is the primary storage backend) on a file:// page
+  // 12g: No external network requests other than OpenRouter on a file:// page.
+  // Supabase deliberately counts as unexpected here — the QA build ships no
+  // Supabase config, so a request to it means a test is about to touch the
+  // live wordbook.
   const externalRequests = [];
   context.on('request', req => {
     const url = req.url();
     if (!url.startsWith('file://') &&
         !url.includes('openrouter.ai') &&
-        !url.includes('supabase.co') &&
         !url.startsWith('data:') &&
         !url.startsWith('blob:')) {
       externalRequests.push(url);
@@ -1118,7 +1152,7 @@ async function testKidUXAndA11y(browser) {
 
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForTimeout(1000);
-  ok('No external network requests on page load (besides OpenRouter/Supabase)',
+  ok('No external network requests on page load (besides OpenRouter)',
     externalRequests.length === 0,
     `external: ${externalRequests.join(', ')}`);
 
@@ -1265,6 +1299,15 @@ async function testLiveExtraction(browser) {
 
 async function main() {
   console.log('SnapQuiz QA Test Suite — Full PRD §12 DoD Coverage');
+  if (!fs.existsSync(QA_BUILD)) {
+    console.error(
+      '\nMissing ' + path.basename(QA_BUILD) + '.\n' +
+      'This suite must not run against index.html — it calls clearAll() on ' +
+      'nearly every test and would wipe the live Supabase wordbook.\n' +
+      'Build the Supabase-less QA page first:\n\n  python build.py --qa\n'
+    );
+    process.exit(1);
+  }
   console.log(`Loading: ${INDEX_HTML}`);
   console.log('');
 

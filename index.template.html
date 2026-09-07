@@ -2140,7 +2140,9 @@ document.getElementById('btn-clear-all').addEventListener('click', async () => {
   const confirmed = window.confirm('정말로 단어장의 모든 단어를 삭제할까요?\n이 작업은 되돌릴 수 없어요.');
   if (!confirmed) return;
   try {
-    await SnapEngine.clearAll();
+    // The user just confirmed above; this is the one place allowed to wipe
+    // the shared Supabase table.
+    await SnapEngine.clearAll({ confirmRemoteWipe: true });
     await refreshHome();
     closeSettings();
     showToast('🗑️ 단어장을 비웠어요');

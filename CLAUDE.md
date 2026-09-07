@@ -9,16 +9,23 @@ SpellingBee (구 SnapQuiz) — 초등학생용 영단어 퀴즈 모바일 웹앱
 ## Commands
 
 ```bash
-python build.py            # index.html 빌드 (로컬용 — .env의 API 키를 인라인)
+python build.py            # index.html 빌드 (로컬용 — .env의 API 키 + 실제 Supabase 인라인)
+python build.py --qa       # index.qa.html 빌드 (테스트용 — Supabase 설정 없음)
 node build_vercel.mjs      # dist/index.html 빌드 (Vercel용 — 키 미포함, /api/extract 사용)
 
 node engine.test.mjs       # 엔진 단위 테스트 + 라이브 추출 1회
-node qa.test.mjs           # Playwright 전체 QA (먼저 python build.py 실행)
+node qa.test.mjs           # Playwright 전체 QA (먼저 python build.py --qa 실행)
 python main.py             # OpenRouter 연결 스모크 테스트
 ```
 
 - 로컬 확인: 빌드된 `index.html`은 file:// 로도 열리고, `python -m http.server`로 서빙해도 된다.
 - `engine.test.mjs`의 마지막 라이브 추출 테스트는 무료 비전 모델 스로틀링(429/504)으로 실패할 수 있다 — 유닛 테스트가 전부 통과하면 코드 문제가 아니다.
+
+**⚠️ 테스트는 절대 `index.html`로 돌리지 말 것.** `qa.test.mjs`는 테스트 격리를 위해 `SnapEngine.clearAll()`을 열 번 가까이 호출하는데, `index.html`에는 실제 Supabase 프로젝트가 인라인되어 있어서 그대로 돌리면 **공유 단어장 전체가 삭제된다** (2026-09-04에 실제로 이렇게 날아갔다. 무료 플랜이라 백업 복구도 불가). 방어선이 세 겹 있다:
+
+1. `python build.py --qa` → `index.qa.html`은 Supabase 설정이 비어 있어 엔진이 IndexedDB로 폴백한다. `qa.test.mjs`/`shot.mjs`는 이 파일만 연다.
+2. `qa.test.mjs`는 시작 시 `index.qa.html` 존재를 확인하고, 페이지 로드 후 `SnapEngine.storageBackend()`가 `'supabase'`면 즉시 중단하며, 브라우저 컨텍스트에서 `*.supabase.co` 요청을 차단한다.
+3. `SnapEngine.clearAll()`은 Supabase 백엔드일 때 `{ confirmRemoteWipe: true }` 없이는 예외를 던진다. 이 플래그를 넘기는 곳은 설정 화면의 '전체 삭제'(사용자 confirm 뒤) 하나뿐이다.
 
 ## Architecture
 
