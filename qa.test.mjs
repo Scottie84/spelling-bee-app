@@ -1263,7 +1263,7 @@ async function testLiveExtraction(browser) {
   const imgB64 = imgData.toString('base64');
   const dataUrl = `data:image/png;base64,${imgB64}`;
 
-  console.log('  Calling real OpenRouter API (primary: minimax/minimax-m3:free)...');
+  console.log('  Calling real OpenRouter API (primary: dots-studio/dots-3-note-preview:free)...');
   const start = Date.now();
 
   const result = await page.evaluate(async (dataUrl) => {

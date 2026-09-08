@@ -16,8 +16,8 @@
 const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 // Keep in sync with engine.js (VISION_MODELS).
 const VISION_MODELS = [
-  'minimax/minimax-m3:free',
   'dots-studio/dots-3-note-preview:free',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
 ];

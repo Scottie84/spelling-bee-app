@@ -15,12 +15,13 @@
 const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 // Tried in order. Free vision models are heavily rate-limited (429), so we keep
 // several working fallbacks. Keep in sync with engine.js (VISION_MODELS).
-// minimax and dots-3 are the free vision models that currently answer
-// reliably; the Gemma "free" models share an upstream pool that is 429 most
-// of the day, so they sit behind them as last-resort fallbacks.
+// dots-3 is the one free vision model that answers reliably; nemotron-omni is
+// much faster but intermittently returns an empty message, which the retry
+// sweep absorbs. The Gemma "free" models share an upstream pool that is 429
+// most of the day, so they sit last as a long shot.
 const VISION_MODELS = [
-  'minimax/minimax-m3:free',
   'dots-studio/dots-3-note-preview:free',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
 ];
