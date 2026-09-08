@@ -90,12 +90,21 @@ async function unitTests() {
             'type C blanks the target word from the example');
   else console.log('  (no type C question this run — re-run if needed)');
 
-  // Requested count is honoured even when the pool is smaller — words repeat
-  // with freshly built choices instead of the quiz coming up short.
+  // A pool smaller than the requested count is topped up by re-asking words in
+  // a type they haven't been asked in yet — never the same question twice. Six
+  // words x two types caps the quiz at 12, so 15 must come back short.
   const bigQuiz = await SnapEngine.buildQuiz({ scope: 'all', count: 15, types: ['A', 'B'] });
-  ok(bigQuiz.length === 15, `buildQuiz tops up to the requested count (got ${bigQuiz.length}/15)`);
+  ok(bigQuiz.length === 12,
+     `buildQuiz tops up to every distinct question, then stops (got ${bigQuiz.length}, expected 12)`);
   const uniqueWordIds = new Set(bigQuiz.map(q => q.wordId));
   ok(uniqueWordIds.size === 6, `top-up reuses all pool words (${uniqueWordIds.size}/6 unique)`);
+  const pairs = bigQuiz.map(q => `${q.wordId}|${q.type}`);
+  ok(new Set(pairs).size === pairs.length,
+     `no word is asked twice in the same type (${new Set(pairs).size}/${pairs.length} distinct)`);
+
+  // Never exceed what was asked for, either.
+  const smallQuiz = await SnapEngine.buildQuiz({ scope: 'all', count: 4, types: ['A', 'B'] });
+  ok(smallQuiz.length === 4, `buildQuiz honours a count below the pool size (got ${smallQuiz.length}/4)`);
 
   // scoring
   const w = allWords[0];

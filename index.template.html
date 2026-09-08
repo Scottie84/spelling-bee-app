@@ -2999,6 +2999,10 @@ document.getElementById('btn-start-quiz-go').addEventListener('click', async () 
 
   try {
     const questions = await SnapEngine.buildQuiz({ scope, group, count, types: State.quizTypes });
+    if (questions.length < count) {
+      // The pool ran out of distinct questions; don't pad with repeats.
+      showToast(`단어가 부족해서 ${questions.length}문제로 낼게요`, 3000);
+    }
     State.currentQuiz  = questions;
     State.quizIndex    = 0;
     State.wrongWords   = [];

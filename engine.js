@@ -1017,33 +1017,60 @@ Rules:
     // --- First pass: one question per word, unique words first ---
     const candidates = _shuffle([...pool]).slice(0, Math.min(count, pool.length));
 
+    // Remember which (word, type) pairs have been asked. The top-up below re-
+    // uses pool words, and without this it happily asks the identical question
+    // twice in the same quiz.
+    const askedTypes = new Map(); // wordId -> Set<type>
+    const remember = (q) => {
+      if (!askedTypes.has(q.wordId)) askedTypes.set(q.wordId, new Set());
+      askedTypes.get(q.wordId).add(q.type);
+    };
+
     const questions = [];
     for (const word of candidates) {
       const type = _pickType(word, types);
       if (!type) continue;
 
       const q = _makeQuestion(word, type, allWords);
-      if (q) questions.push(q);
+      if (q) { questions.push(q); remember(q); }
     }
 
     if (questions.length === 0) {
       throw new Error('[SnapEngine] Could not generate any questions. Check that words have meaning/example fields.');
     }
 
-    // --- Top up to the requested count: some words can't produce a question
-    // (missing example/syn/ant, too few unique distractors) and the pool
-    // itself may be smaller than `count`. Re-ask pool words with a freshly
-    // picked type and reshuffled choices so the quiz length always matches
-    // what the user selected (bounded in case nothing more can be built).
-    const refill = _shuffle([...pool]);
-    let guard = count * 10;
-    for (let i = 0; questions.length < count && guard > 0; i++, guard--) {
-      const word = refill[i % refill.length];
-      const type = _pickType(word, types);
-      if (!type) continue;
+    // --- Top up to the requested count ---
+    // Some words can't produce a question (missing example/syn/ant, too few
+    // unique distractors) and the pool itself may be smaller than `count`, so
+    // we re-ask pool words. A word may only come back in a type it hasn't been
+    // asked in yet: a 15-word group asked for 20 questions used to serve five
+    // verbatim repeats. A short quiz beats the same question twice, so when no
+    // new question can be built we stop below `count`.
+    while (questions.length < count) {
+      // Least-asked words first so re-use spreads across the pool; the shuffle
+      // keeps the order random among words asked equally often (sort is stable).
+      const byUse = _shuffle([...pool]).sort((a, b) =>
+        (askedTypes.get(a.id)?.size || 0) - (askedTypes.get(b.id)?.size || 0));
 
-      const q = _makeQuestion(word, type, allWords);
-      if (q) questions.push(q);
+      let added = false;
+      for (const word of byUse) {
+        const asked = askedTypes.get(word.id);
+        const fresh = asked ? types.filter(t => !asked.has(t)) : types;
+        if (fresh.length === 0) continue;
+
+        const type = _pickType(word, fresh);
+        if (!type) continue;
+
+        const q = _makeQuestion(word, type, allWords);
+        if (!q) continue;
+
+        questions.push(q);
+        remember(q);
+        added = true;
+        break;
+      }
+
+      if (!added) break; // every distinct question this pool can make is used
     }
 
     // Shuffle final question order
