@@ -962,6 +962,33 @@
     }
     #group-manage-modal.open { display: flex; }
 
+    /* Backup restore modal */
+    #backup-modal {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 300;
+    }
+    #backup-modal.open { display: flex; }
+    .bk-list { display: flex; flex-direction: column; gap: 8px; }
+    .bk-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+    .bk-when { font-size: var(--fs-sm); font-weight: 700; }
+    .bk-meta { font-size: 12px; color: var(--text-sub); margin-top: 2px; }
+    .bk-hint {
+      font-size: 12px;
+      color: var(--text-sub);
+      line-height: 1.5;
+    }
+
     .btn-primary.sm { min-height: 46px; font-size: var(--fs-sm); }
 
     .gm-section { display: flex; flex-direction: column; gap: 10px; }
@@ -1485,6 +1512,7 @@
         <button class="btn-secondary" id="btn-export">📤 단어장 내보내기</button>
         <button class="btn-secondary" id="btn-import-trigger">📥 단어장 가져오기</button>
         <input type="file" id="import-file-input" accept=".json" class="hidden" aria-label="JSON 파일 선택" />
+        <button class="btn-secondary" id="btn-open-backups">🛟 백업에서 되살리기</button>
         <button class="btn-secondary" id="btn-close-settings" style="margin-top:4px;">닫기</button>
         <button class="btn-primary red" id="btn-clear-all">🗑️ 단어장 전체 삭제</button>
       </div>
@@ -1610,6 +1638,28 @@
         <!-- filled by JS -->
       </div>
       <button class="btn-primary" id="btn-save-edit">저장</button>
+    </div>
+  </div>
+
+  <!-- Backup restore modal -->
+  <div id="backup-modal" role="dialog" aria-modal="true" aria-labelledby="backup-modal-title">
+    <div class="modal-overlay" id="backup-modal-overlay"></div>
+    <div class="modal-box">
+      <div class="modal-header">
+        <h2 id="backup-modal-title">🛟 백업에서 되살리기</h2>
+        <button class="btn-close-modal" id="btn-close-backup-modal" aria-label="모달 닫기">✕</button>
+      </div>
+
+      <p class="bk-hint">
+        단어를 추가하거나 지울 때마다 이 기기에 자동으로 사본이 저장돼요.
+        되살리기를 하면 그때의 단어가 <b>지금 단어장에 더해집니다</b> — 지금 있는 단어는 사라지지 않아요.
+      </p>
+
+      <div id="backup-empty" class="hidden" style="color:var(--text-sub); font-size:var(--fs-sm); text-align:center; padding:var(--gap);">
+        아직 저장된 백업이 없어요.
+      </div>
+
+      <div id="backup-list" class="bk-list"></div>
     </div>
   </div>
 
@@ -2150,6 +2200,89 @@ document.getElementById('btn-clear-all').addEventListener('click', async () => {
     showToast('삭제 실패: ' + e.message, 3500);
   }
 });
+
+/* =============================================================
+   BACKUP RESTORE — local snapshots taken around every wordbook change
+============================================================= */
+const BK_REASONS = {
+  'add':                 '단어 추가',
+  'edit':                '단어 수정',
+  'import':              '가져오기',
+  'before-delete':       '단어 삭제 직전',
+  'before-clear':        '전체 삭제 직전',
+  'before-group-change': '그룹 변경 직전',
+  'before-restore':      '되살리기 직전',
+  'manual':              '수동 저장',
+};
+
+function bkFormatWhen(iso) {
+  const d = new Date(iso);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}월 ${d.getDate()}일 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+async function openBackups() {
+  const listEl  = document.getElementById('backup-list');
+  const emptyEl = document.getElementById('backup-empty');
+  listEl.innerHTML = '';
+
+  let list = [];
+  try {
+    list = await SnapEngine.listBackups();
+  } catch (e) {
+    showToast('백업을 읽지 못했어요: ' + e.message, 3500);
+  }
+  emptyEl.classList.toggle('hidden', list.length > 0);
+
+  for (const b of list) {
+    const row  = document.createElement('div');
+    row.className = 'bk-item';
+
+    const info = document.createElement('div');
+    const when = document.createElement('div');
+    when.className = 'bk-when';
+    when.textContent = bkFormatWhen(b.at);
+    const meta = document.createElement('div');
+    meta.className = 'bk-meta';
+    meta.textContent = `단어 ${b.count}개 · ${BK_REASONS[b.reason] || b.reason}`;
+    info.append(when, meta);
+
+    const btn = document.createElement('button');
+    btn.className = 'btn-primary sm';
+    btn.textContent = '되살리기';
+    btn.addEventListener('click', () => doRestoreBackup(b));
+
+    row.append(info, btn);
+    listEl.appendChild(row);
+  }
+
+  document.getElementById('backup-modal').classList.add('open');
+  document.getElementById('btn-close-backup-modal').focus();
+}
+
+function closeBackups() {
+  document.getElementById('backup-modal').classList.remove('open');
+}
+
+async function doRestoreBackup(b) {
+  const confirmed = window.confirm(
+    `${bkFormatWhen(b.at)}의 백업에서 단어 ${b.count}개를 되살릴까요?
+지금 단어장에 더해져요.`);
+  if (!confirmed) return;
+  try {
+    const n = await SnapEngine.restoreBackup(b.id);
+    closeBackups();
+    closeSettings();
+    await refreshHome();
+    showToast(`🛟 단어 ${n}개를 되살렸어요!`);
+  } catch (e) {
+    showToast('되살리기 실패: ' + e.message, 3500);
+  }
+}
+
+document.getElementById('btn-open-backups').addEventListener('click', openBackups);
+document.getElementById('btn-close-backup-modal').addEventListener('click', closeBackups);
+document.getElementById('backup-modal-overlay').addEventListener('click', closeBackups);
 
 /* =============================================================
    SCREEN 2 — ADD PHOTO
@@ -3322,6 +3455,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (document.getElementById('settings-panel').classList.contains('open')) closeSettings();
     if (document.getElementById('word-edit-modal').classList.contains('open')) closeEditModal();
+    if (document.getElementById('backup-modal').classList.contains('open')) closeBackups();
   }
 });
 

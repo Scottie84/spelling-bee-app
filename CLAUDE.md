@@ -47,6 +47,8 @@ python main.py             # OpenRouter 연결 스모크 테스트
 
 **데이터**: 단어장은 Supabase `english_words` 테이블 (컬럼: id, word, pos, meaning, example, syn, ant, group_name, added_at, stats jsonb). anon 키에 전체 읽기/쓰기를 허용하는 RLS — 로그인 없는 신뢰 모델. Supabase 미설정 시 IndexedDB/localStorage 폴백.
 
+**로컬 백업 스냅샷**: Supabase는 Free 플랜이라 백업이 없다. 그래서 엔진이 단어장 변경 시마다 기기에 전체 사본을 남긴다 — 별도 IndexedDB `SnapQuizBackups`(스토어 `snapshots`), 없으면 localStorage, Node에서는 인메모리. 단어 저장소와 **다른 DB**라서 테이블을 통째로 비워도 사본은 남는다. 추가·수정·가져오기 후에, 그리고 삭제·전체삭제·그룹병합 **직전에** 찍는다. 최근 10개를 굴리되 가장 큰 스냅샷은 절대 밀려나지 않는다(전체 삭제 후 잔변경 몇 번으로 유실되는 걸 막기 위함). API는 `snapshotNow(reason)` / `listBackups()` / `restoreBackup(id)`이고, 복원은 id 기준 upsert라 **합쳐질 뿐 지우지 않는다**. UI는 설정 → 🛟 백업에서 되살리기. 스냅샷 실패는 로그만 남기고 삼킨다 — 백업 때문에 저장이 깨지면 안 된다.
+
 ## Deployment
 
 GitHub `Scottie84/spelling-bee-app` ↔ Vercel 프로젝트 `spelling-bee-app-egu1` 연동:

@@ -106,8 +106,45 @@ async function unitTests() {
   const smallQuiz = await SnapEngine.buildQuiz({ scope: 'all', count: 4, types: ['A', 'B'] });
   ok(smallQuiz.length === 4, `buildQuiz honours a count below the pool size (got ${smallQuiz.length}/4)`);
 
+  // --- local backup snapshots ---
+  // The whole point: a wipe must be survivable. Node has no IndexedDB or
+  // localStorage, so this exercises the in-memory snapshot fallback.
+  await SnapEngine.clearAll();
+  await SnapEngine.addWords(FIXTURE, 'Backup Test');
+  const bkAfterAdd = await SnapEngine.listBackups();
+  ok(bkAfterAdd.length > 0, `a snapshot is taken on add (${bkAfterAdd.length})`);
+  ok(bkAfterAdd[0].count === 6, `snapshot holds the whole wordbook (${bkAfterAdd[0].count}/6)`);
+
+  await SnapEngine.clearAll();
+  ok((await SnapEngine.getAllWords()).length === 0, 'wordbook is empty after clearAll');
+  const surviving = await SnapEngine.listBackups();
+  ok(surviving.some(b => b.count === 6), 'the pre-wipe snapshot survives clearAll');
+
+  const restoredCount = await SnapEngine.restoreBackup(surviving.find(b => b.count === 6).id);
+  ok(restoredCount === 6, `restoreBackup writes every word back (${restoredCount}/6)`);
+  const back = await SnapEngine.getAllWords();
+  ok(back.length === 6 && back.some(w => w.word === 'apple'),
+     `wordbook is whole again after restore (${back.length}/6)`);
+
+  // Restoring merges — it must never drop words added since the snapshot.
+  await SnapEngine.addWords([{ word: 'zebra', meaning: '얼룩말' }], 'Later');
+  const snapOf6 = (await SnapEngine.listBackups()).find(b => b.count === 6);
+  await SnapEngine.restoreBackup(snapOf6.id);
+  const merged = await SnapEngine.getAllWords();
+  ok(merged.some(w => w.word === 'zebra'), 'restore keeps words added after the snapshot');
+
+  // An empty wordbook is not worth snapshotting.
+  await SnapEngine.clearAll();
+  const before = (await SnapEngine.listBackups()).length;
+  await SnapEngine.snapshotNow('manual');
+  ok((await SnapEngine.listBackups()).length === before, 'an empty wordbook is not snapshotted');
+
+  // Hand the rest of the suite the fixture wordbook it expects.
+  await SnapEngine.addWords(FIXTURE, 'Chapter 11');
+  const scoringWords = await SnapEngine.getAllWords();
+
   // scoring
-  const w = allWords[0];
+  const w = scoringWords[0];
   await SnapEngine.recordAnswer(w.id, false);
   await SnapEngine.recordAnswer(w.id, true);
   const after = (await SnapEngine.getAllWords()).find(x => x.id === w.id);

@@ -19,6 +19,7 @@
  *   SnapEngine.deleteWord(id)
  *   SnapEngine.clearAll({confirmRemoteWipe})
  *   SnapEngine.storageBackend()
+ *   SnapEngine.snapshotNow(reason) / listBackups() / restoreBackup(id)
  *   SnapEngine.exportJSON()
  *   SnapEngine.importJSON(json)
  *   SnapEngine.extractWordsFromImage(dataUrlOrBase64, opts?)
@@ -415,6 +416,9 @@
     const dupes = targets.filter(w => destWords.has(_norm(w.word)));
     const movers = targets.filter(w => !destWords.has(_norm(w.word)));
 
+    // A merge deletes the duplicate source copies, so capture the state first.
+    await snapshotNow('before-group-change');
+
     if (_useSB) {
       for (const w of dupes) await _sbDelete(w.id);
       if (movers.length > 0) {
@@ -471,6 +475,7 @@
       added.push(word);
     }
 
+    if (added.length) await snapshotNow('add');
     return added;
   }
 
@@ -492,6 +497,7 @@
     }
 
     await _put(word);
+    await snapshotNow('edit');
     return word;
   }
 
@@ -500,7 +506,168 @@
   // ---------------------------------------------------------------------------
 
   async function deleteWord(id) {
+    // Snapshot first: after the delete the word is gone from the copy too.
+    await snapshotNow('before-delete');
     await _del(id);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Local backup snapshots
+  //
+  // The wordbook lives in one shared Supabase table that has no backups on the
+  // free plan. A stray clearAll() emptied it once and the data was gone for
+  // good. These snapshots are the safety net: they sit on the device, in a
+  // database separate from the words themselves, so wiping the table — or
+  // losing the Supabase project entirely — cannot touch them.
+  // ---------------------------------------------------------------------------
+
+  const BK_DB_NAME  = 'SnapQuizBackups';
+  const BK_STORE    = 'snapshots';
+  const BK_LST_KEY  = 'snapquiz_backups';
+  const BK_KEEP     = 10; // rolling window; the largest snapshot is never evicted
+  const BK_KEEP_LST = 3;  // localStorage is tiny, keep fewer there
+
+  let _bkDb  = null;
+  let _bkMem = [];        // Node / no-storage fallback
+
+  function _bkOpen() {
+    if (_bkDb) return Promise.resolve(_bkDb);
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let req;
+      try { req = indexedDB.open(BK_DB_NAME, 1); } catch (e) { return resolve(null); }
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(BK_STORE)) {
+          db.createObjectStore(BK_STORE, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => { _bkDb = req.result; resolve(_bkDb); };
+      req.onerror   = () => resolve(null);
+    });
+  }
+
+  async function _bkReadAll() {
+    const db = await _bkOpen();
+    if (db) {
+      return new Promise((resolve) => {
+        try {
+          const req = db.transaction(BK_STORE, 'readonly').objectStore(BK_STORE).getAll();
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror   = () => resolve([]);
+        } catch (e) { resolve([]); }
+      });
+    }
+    if (typeof global.localStorage !== 'undefined') {
+      try { return JSON.parse(global.localStorage.getItem(BK_LST_KEY) || '[]'); }
+      catch (e) { return []; }
+    }
+    return _bkMem;
+  }
+
+  async function _bkWriteAll(list) {
+    const db = await _bkOpen();
+    if (db) {
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(BK_STORE, 'readwrite');
+          const os = tx.objectStore(BK_STORE);
+          os.clear();
+          for (const snap of list) os.put(snap);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror    = () => resolve(false);
+        } catch (e) { resolve(false); }
+      });
+    }
+    if (typeof global.localStorage !== 'undefined') {
+      // A full quota must never break the save that triggered the snapshot.
+      try {
+        global.localStorage.setItem(BK_LST_KEY, JSON.stringify(list.slice(0, BK_KEEP_LST)));
+        return true;
+      } catch (e) { return false; }
+    }
+    _bkMem = list;
+    return true;
+  }
+
+  /**
+   * Newest first, capped at BK_KEEP — except the biggest snapshot always
+   * survives, so a wipe followed by a handful of small edits can't quietly
+   * push the last good copy out of the window.
+   */
+  function _bkPrune(list) {
+    const sorted  = [...list].sort((a, b) => b.at.localeCompare(a.at));
+    const keep    = sorted.slice(0, BK_KEEP);
+    const largest = sorted.reduce((best, s) => (!best || s.count > best.count ? s : best), null);
+    if (largest && !keep.some(s => s.id === largest.id)) keep.push(largest);
+    return keep;
+  }
+
+  function _bkFingerprint(words) {
+    return JSON.stringify(
+      words.map(w => [w.id, w.word, w.meaning, w.group]).sort()
+    );
+  }
+
+  /**
+   * Snapshot the whole wordbook. Called automatically around every mutation;
+   * a failure here is logged and swallowed, never propagated to the caller —
+   * a backup that breaks saving would be worse than no backup.
+   * @returns {Promise<string|null>} the snapshot id, or null if nothing was stored
+   */
+  async function snapshotNow(reason = 'manual') {
+    try {
+      const words = await _getAll();
+      if (words.length === 0) return null; // an empty snapshot restores nothing
+
+      const list        = await _bkReadAll();
+      const newest      = [...list].sort((a, b) => b.at.localeCompare(a.at))[0];
+      const fingerprint = _bkFingerprint(words);
+      if (newest && newest.fingerprint === fingerprint) return null; // unchanged
+
+      const snap = {
+        id:    'bk_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        at:    new Date().toISOString(),
+        reason,
+        count: words.length,
+        fingerprint,
+        words,
+      };
+      await _bkWriteAll(_bkPrune([...list, snap]));
+      return snap.id;
+    } catch (err) {
+      console.warn('[SnapEngine] snapshot failed (ignored):', err && err.message);
+      return null;
+    }
+  }
+
+  /** Snapshot metadata, newest first — the words themselves stay out of it. */
+  async function listBackups() {
+    const list = await _bkReadAll();
+    return list
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .map(({ id, at, reason, count }) => ({ id, at, reason, count }));
+  }
+
+  /**
+   * Put a snapshot's words back. This merges (upsert by id): words added since
+   * the snapshot stay put, so restoring can only ever add data back. The
+   * current state is snapshotted first, so a restore is itself undoable.
+   * @returns {Promise<number>} how many words were written
+   */
+  async function restoreBackup(id) {
+    const list = await _bkReadAll();
+    const snap = list.find(s => s.id === id);
+    if (!snap) throw new Error(`[SnapEngine] Backup not found: ${id}`);
+
+    await snapshotNow('before-restore');
+
+    let restored = 0;
+    for (const word of snap.words) {
+      await _put(word);
+      restored++;
+    }
+    return restored;
   }
 
   // ---------------------------------------------------------------------------
@@ -536,6 +703,8 @@
         'a human just asked for it; tests must use a build with no Supabase config.'
       );
     }
+    // The whole point of the safety net: capture the wordbook before emptying it.
+    await snapshotNow('before-clear');
     await _clearStore();
   }
 
@@ -576,6 +745,7 @@
       });
       count++;
     }
+    if (count) await snapshotNow('import');
     return count;
   }
 
@@ -1391,6 +1561,9 @@ Rules:
     deleteWord,
     clearAll,
     storageBackend,
+    snapshotNow,
+    listBackups,
+    restoreBackup,
     exportJSON,
     importJSON,
     extractWordsFromImage,

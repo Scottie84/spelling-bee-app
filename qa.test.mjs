@@ -1167,6 +1167,73 @@ async function testKidUXAndA11y(browser) {
 // TEST BONUS: recordAnswer Stats
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// TEST BACKUP: local snapshots survive a wipe and restore through the UI
+// ---------------------------------------------------------------------------
+
+async function testBackups(browser) {
+  section('TEST BACKUP: Local snapshots');
+  const { page, context } = await openPage(browser);
+  page.on('dialog', d => d.accept());
+
+  // Seed, then wipe the wordbook — the disaster this feature exists for.
+  const state = await page.evaluate(async () => {
+    const E = window.SnapEngine;
+    await E.clearAll();
+    await E.addWords([
+      { word: 'ocean',    meaning: '바다' },
+      { word: 'river',    meaning: '강' },
+      { word: 'mountain', meaning: '산' },
+    ], 'BackupGroup');
+    const afterAdd = (await E.listBackups()).length;
+    await E.clearAll();
+    return { afterAdd, wiped: (await E.getAllWords()).length,
+             backups: await E.listBackups() };
+  });
+  ok('Snapshot taken when words are added', state.afterAdd > 0, `got ${state.afterAdd}`);
+  ok('Wordbook is empty after clearAll', state.wiped === 0, `got ${state.wiped}`);
+  ok('Snapshot survives the wipe', state.backups.some(b => b.count === 3),
+     `counts: ${state.backups.map(b => b.count).join(',')}`);
+
+  // Snapshots live in their own database, so a reload still finds them.
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForSelector('#screen-home.active', { timeout: 5000 });
+  const afterReload = await page.evaluate(() => window.SnapEngine.listBackups());
+  ok('Snapshots persist across a reload', afterReload.length > 0, `got ${afterReload.length}`);
+
+  // Restore through the real UI: settings -> 백업에서 되살리기 -> 되살리기.
+  await page.click('#btn-open-settings');
+  await page.waitForTimeout(150);
+  await page.click('#btn-open-backups');
+  await page.waitForSelector('#backup-modal.open', { timeout: 3000 });
+  const rowCount = await page.$$eval('#backup-list .bk-item', els => els.length);
+  ok('Backup modal lists the snapshots', rowCount > 0, `got ${rowCount}`);
+  const emptyHidden = await page.$eval('#backup-empty', el => el.classList.contains('hidden'));
+  ok('Empty-state hidden when backups exist', emptyHidden);
+
+  await page.click('#backup-list .bk-item button');
+  await page.waitForTimeout(800);
+  const restored = await page.evaluate(() =>
+    window.SnapEngine.getAllWords().then(w => w.map(x => x.word).sort().join(',')));
+  ok('Restore brings every word back', restored === 'mountain,ocean,river', `got "${restored}"`);
+  const modalClosed = await page.$eval('#backup-modal', el => !el.classList.contains('open'));
+  ok('Backup modal closes after restoring', modalClosed);
+
+  // A restore must merge, never replace.
+  const merged = await page.evaluate(async () => {
+    const E = window.SnapEngine;
+    await E.addWords([{ word: 'zebra', meaning: '얼룩말' }], 'Later');
+    const snap = (await E.listBackups()).find(b => b.count === 3);
+    await E.restoreBackup(snap.id);
+    return (await E.getAllWords()).map(w => w.word).sort().join(',');
+  });
+  ok('Restore keeps words added since the snapshot',
+     merged === 'mountain,ocean,river,zebra', `got "${merged}"`);
+
+  await page.evaluate(() => window.SnapEngine.clearAll());
+  await context.close();
+}
+
 async function testRecordAnswer(browser) {
   section('TEST BONUS: recordAnswer Stats');
   const { page, context } = await openPage(browser);
@@ -1327,6 +1394,7 @@ async function main() {
     await testEdgeCases(browser);
     await testKidUXAndA11y(browser);
     await testRecordAnswer(browser);
+    await testBackups(browser);
     await testLiveExtraction(browser);
   } catch (err) {
     console.error('\nFATAL test harness error:', err.stack || err);
