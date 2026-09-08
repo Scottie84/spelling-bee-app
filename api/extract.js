@@ -18,12 +18,17 @@ const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 // dots-3 is the one free vision model that answers reliably; nemotron-omni is
 // much faster but intermittently returns an empty message, which the retry
 // sweep absorbs. The Gemma "free" models share an upstream pool that is 429
-// most of the day, so they sit last as a long shot.
+// most of the day, so they are a long shot. Free vision models have gone away
+// three times since June, so a paid model backstops the chain — it only runs
+// when every free one has already failed.
 const VISION_MODELS = [
   'dots-studio/dots-3-note-preview:free',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
+  // Paid safety net, tried only after every free model has failed.
+  // About $0.0007 a photo; the free chain has broken three times since June.
+  'google/gemini-2.5-flash-lite',
 ];
 
 const SYSTEM_PROMPT = `You are a vocabulary extraction assistant for children's English word books.

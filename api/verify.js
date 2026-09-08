@@ -20,6 +20,9 @@ const VISION_MODELS = [
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
+  // Paid safety net, tried only after every free model has failed.
+  // About $0.0007 a photo; the free chain has broken three times since June.
+  'google/gemini-2.5-flash-lite',
 ];
 
 const SYSTEM_PROMPT = `You are an OCR verifier for children's English word books.
