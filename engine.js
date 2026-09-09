@@ -23,7 +23,8 @@
  *   SnapEngine.exportJSON()
  *   SnapEngine.importJSON(json)
  *   SnapEngine.extractWordsFromImage(dataUrlOrBase64, opts?)
- *   SnapEngine.buildQuiz({scope, group, count, types})
+ *   SnapEngine.buildQuiz({scope, group, count, types, input})
+ *   SnapEngine.checkTextAnswer(question, typed)
  *   SnapEngine.recordAnswer(wordId, correct)
  */
 
@@ -112,6 +113,78 @@
   /** Case-insensitive trim. */
   function _norm(s) {
     return (s || '').trim().toLowerCase();
+  }
+
+  // Question types whose answer is a single English word, so they can be typed
+  // rather than picked. 'B' (word -> meaning) is deliberately absent: a Korean
+  // definition has too many valid phrasings to grade.
+  const TEXT_TYPES = ['A', 'C', 'D'];
+
+  /** Normalise a typed answer: case, spacing and stray punctuation. */
+  function _normAnswer(s) {
+    return (s || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+  }
+
+  /** Levenshtein distance, capped early — inputs here are single words. */
+  function _editDistance(a, b) {
+    if (a === b) return 0;
+    if (!a.length) return b.length;
+    if (!b.length) return a.length;
+    let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const row = [i];
+      for (let j = 1; j <= b.length; j++) {
+        row[j] = Math.min(
+          prev[j] + 1,
+          row[j - 1] + 1,
+          prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+        );
+      }
+      prev = row;
+    }
+    return prev[b.length];
+  }
+
+  /**
+   * How many typos to forgive for a word of this length. Short words are held
+   * to the letter — one slip turns "cat" into "cut", a different word — while
+   * longer ones get room for a genuine fumble.
+   */
+  function _typoAllowance(answer) {
+    if (answer.length <= 3) return 0;
+    if (answer.length <= 7) return 1;
+    return 2;
+  }
+
+  /**
+   * Grade a typed answer against a text question.
+   * @returns {{correct: boolean, exact: boolean, answer: string, typed: string}}
+   *   `correct` counts for the score; `exact` is false when a typo was
+   *   forgiven, so the UI can show the right spelling.
+   */
+  function checkTextAnswer(question, typed) {
+    const input    = _normAnswer(typed);
+    const accepted = (question && question.acceptable) || [question && question.answer];
+    const answer   = (question && question.answer) || '';
+    if (!input) return { correct: false, exact: false, answer, typed: input };
+
+    for (const candidate of accepted) {
+      if (candidate && _normAnswer(candidate) === input) {
+        return { correct: true, exact: true, answer, typed: input };
+      }
+    }
+    for (const candidate of accepted) {
+      const target = _normAnswer(candidate);
+      if (!target) continue;
+      if (_editDistance(input, target) <= _typoAllowance(target)) {
+        return { correct: true, exact: false, answer, typed: input };
+      }
+    }
+    return { correct: false, exact: false, answer, typed: input };
   }
 
   // ---------------------------------------------------------------------------
@@ -1176,8 +1249,15 @@ Rules:
    *   types  — array of 'A'|'B'|'C'|'D' (default: ['A','B','C'])
    * @returns {Promise<Question[]>}
    */
-  async function buildQuiz({ scope = 'all', group = null, count = 10, types = ['A', 'B', 'C'] } = {}) {
+  async function buildQuiz({ scope = 'all', group = null, count = 10, types = ['A', 'B', 'C'], input = 'choice' } = {}) {
     const allWords = await _getAll();
+
+    // Typing an answer only works when the answer is an English word, so a
+    // text quiz quietly drops the types that ask for a Korean meaning.
+    if (input === 'text') {
+      const eligible = types.filter(t => TEXT_TYPES.includes(t));
+      types = eligible.length ? eligible : [...TEXT_TYPES];
+    }
 
     if (allWords.length < 4) {
       throw new Error('[SnapEngine] Not enough words to build a quiz. Please add at least 4 words.');
@@ -1207,7 +1287,7 @@ Rules:
       const type = _pickType(word, types);
       if (!type) continue;
 
-      const q = _makeQuestion(word, type, allWords);
+      const q = _makeQuestion(word, type, allWords, input);
       if (q) { questions.push(q); remember(q); }
     }
 
@@ -1237,7 +1317,7 @@ Rules:
         const type = _pickType(word, fresh);
         if (!type) continue;
 
-        const q = _makeQuestion(word, type, allWords);
+        const q = _makeQuestion(word, type, allWords, input);
         if (!q) continue;
 
         questions.push(q);
@@ -1299,7 +1379,12 @@ Rules:
    * Build a single Question object.
    * allWords is the full wordbook (used to source distractors).
    */
-  function _makeQuestion(word, type, allWords) {
+  function _makeQuestion(word, type, allWords, input = 'choice') {
+    const isText = input === 'text';
+    // Same prompt, different verb: "고르세요" when picking, "쓰세요" when typing.
+    const verb   = isText ? '쓰세요' : '고르세요';
+    // Surface forms accepted for a typed answer (type C blanks an inflection).
+    const accept = [word.word];
     // Build distractor pool: other words, preferring same group
     const others = allWords.filter(w => w.id !== word.id);
     const sameGroup  = others.filter(w => w.group === word.group);
@@ -1316,7 +1401,7 @@ Rules:
       case 'A':
         // Show meaning, pick the WORD
         promptText        = word.meaning;
-        promptLabel       = '다음 뜻에 맞는 단어를 고르세요:';
+        promptLabel       = `다음 뜻에 맞는 단어를 ${verb}:`;
         correctChoice     = word.word;
         getDistractorChoice = w => w.word;
         break;
@@ -1324,7 +1409,7 @@ Rules:
       case 'B':
         // Show word, pick the MEANING
         promptText        = word.word;
-        promptLabel       = '다음 단어의 뜻을 고르세요:';
+        promptLabel       = `다음 단어의 뜻을 ${verb}:`;
         correctChoice     = word.meaning;
         getDistractorChoice = w => w.meaning;
         break;
@@ -1338,9 +1423,11 @@ Rules:
           .sort((a, b) => b.length - a.length)
           .map(_escapeRegex);
         const re     = new RegExp(`\\b(?:${variants.join('|')})\\b`, 'gi');
-        const filled = word.example.replace(re, blank);
+        // Remember which surface form was blanked so a typed answer can accept
+        // either the inflected form on screen or the dictionary form.
+        const filled = word.example.replace(re, (m) => { accept.push(m); return blank; });
         promptText        = filled || `${blank}: ${word.meaning}`;
-        promptLabel       = '빈칸에 알맞은 단어를 고르세요:';
+        promptLabel       = `빈칸에 알맞은 단어를 ${verb}:`;
         correctChoice     = word.word;
         getDistractorChoice = w => w.word;
         break;
@@ -1358,7 +1445,7 @@ Rules:
           : relRaw.trim();
         const relLabel = useSyn ? '유의어(synonym)' : '반의어(antonym)';
         promptText        = `"${relWord}"의 ${relLabel}`;
-        promptLabel       = '다음에 맞는 단어를 고르세요:';
+        promptLabel       = `다음에 맞는 단어를 ${verb}:`;
         correctChoice     = word.word;
         getDistractorChoice = w => w.word;
         break;
@@ -1366,6 +1453,25 @@ Rules:
 
       default:
         return null;
+    }
+
+    // A typed question needs no distractors, so it never fails for want of
+    // them — which matters most on the small wordbooks this app tends to hold.
+    if (isText) {
+      const acceptable = [...new Set(accept.filter(Boolean))];
+      return {
+        id:          _newId(),
+        type,
+        input:       'text',
+        wordId:      word.id,
+        promptText,
+        promptLabel,
+        answer:      correctChoice,
+        acceptable,
+        choices:     [],
+        answerIndex: -1,
+        word,
+      };
     }
 
     // Collect up to 3 unique distractors whose choice text differs from the correct choice
@@ -1394,6 +1500,7 @@ Rules:
     return {
       id:          _newId(),
       type,
+      input:       'choice',
       wordId:      word.id,
       promptText,
       promptLabel,
@@ -1569,6 +1676,7 @@ Rules:
     extractWordsFromImage,
     verifyExtraction,
     buildQuiz,
+    checkTextAnswer,
     recordAnswer,
     getPolyChapters,
     buildPolyQuiz,

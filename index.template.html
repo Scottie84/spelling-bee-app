@@ -1148,6 +1148,45 @@
       color: #fff;
     }
     .type-chip:hover:not(.active) { border-color: var(--purple); }
+    .type-chip[disabled] {
+      opacity: .4;
+      cursor: not-allowed;
+      border-color: var(--border);
+    }
+    .type-chip[disabled]:hover { border-color: var(--border); }
+    .setup-hint {
+      font-size: var(--fs-sm);
+      color: var(--text-sub);
+      margin-top: 8px;
+      line-height: 1.5;
+    }
+
+    /* Short-answer input on the quiz screen */
+    #quiz-text-answer {
+      width: 100%;
+      padding: 16px;
+      font-size: var(--fs-lg);
+      font-weight: 700;
+      text-align: center;
+      border: 3px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      color: var(--text);
+      min-height: 64px;
+    }
+    #quiz-text-answer:focus {
+      outline: none;
+      border-color: var(--purple);
+    }
+    #quiz-text-answer.correct { border-color: var(--green); background: var(--green-soft, #e8f8ee); }
+    #quiz-text-answer.wrong   { border-color: var(--red);   background: var(--red-soft,   #fdeaea); }
+    #quiz-text-answer:disabled { opacity: 1; }
+    .quiz-answer-reveal {
+      text-align: center;
+      font-size: var(--fs-md);
+      font-weight: 700;
+      margin-top: 8px;
+    }
 
     /* =========================================================
        SCREEN 6 — QUIZ PLAY
@@ -1770,6 +1809,23 @@
           <span class="type-desc">유의어·반의어로 단어 맞히기</span>
         </button>
       </div>
+      <p class="setup-hint hidden" id="type-text-hint">
+        ⓘ 직접 입력은 답이 영어 단어인 유형만 낼 수 있어요.
+      </p>
+    </div>
+
+    <div class="setup-section">
+      <p class="section-label">답 입력 방식</p>
+      <div class="type-chips" role="group" aria-label="답 입력 방식 선택">
+        <button class="type-chip active" data-input="choice" aria-pressed="true">
+          <span class="type-key">4지선다 고르기</span>
+          <span class="type-desc">보기 4개 중에서 고르기</span>
+        </button>
+        <button class="type-chip" data-input="text" aria-pressed="false">
+          <span class="type-key">✏️ 직접 입력</span>
+          <span class="type-desc">단어를 직접 써서 맞히기</span>
+        </button>
+      </div>
     </div>
 
     <div class="flex-1"></div>
@@ -1859,6 +1915,14 @@
 
     <div class="quiz-choices" id="quiz-choices" role="group" aria-label="답 선택"></div>
 
+    <div id="quiz-text-wrap" class="hidden">
+      <label for="quiz-text-answer" class="visually-hidden">답을 영어로 입력하세요</label>
+      <input type="text" id="quiz-text-answer" placeholder="여기에 답을 쓰세요"
+             autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+             enterkeyhint="done" />
+      <p class="quiz-answer-reveal hidden" id="quiz-answer-reveal"></p>
+    </div>
+
     <div class="quiz-feedback" id="quiz-feedback" aria-live="assertive" aria-atomic="true">
       <div class="reward-stars" id="reward-stars" aria-hidden="true"></div>
       <div class="feedback-emoji" id="feedback-emoji" aria-hidden="true"></div>
@@ -1934,6 +1998,9 @@ const State = {
   quizGroup: null,
   quizCount: 10,
   quizTypes: ['A','B','C','D'], // selected question types (multi-select)
+  quizInput: 'choice',          // 'choice' = pick from 4, 'text' = type the word
+  autoOffTypes: [],             // types text mode switched off, restored on the way back
+  textAnswered: false,          // guards double-submits on the text input
   quizMode: 'words',            // 'words' | 'poly'
   polyChapter: null,            // selected Poly chapter number
   polySections: ['sentence','synonym','definition'],
@@ -3100,19 +3167,75 @@ document.querySelectorAll('.count-chip').forEach(chip => {
 });
 
 // Type chips (multi-select toggle — at least one must stay selected)
-document.querySelectorAll('.type-chip').forEach(chip => {
+// Types whose answer is an English word — the only ones that can be typed.
+const TEXT_ELIGIBLE_TYPES = ['A', 'C', 'D'];
+
+document.querySelectorAll('.type-chip[data-type]').forEach(chip => {
   chip.addEventListener('click', () => {
-    const activeCount = document.querySelectorAll('.type-chip.active').length;
+    if (chip.disabled) return;
+    const activeCount = document.querySelectorAll('.type-chip[data-type].active').length;
     if (chip.classList.contains('active') && activeCount === 1) {
       announce('최소 한 가지 유형은 선택해야 해요');
       return;
     }
     chip.classList.toggle('active');
     chip.setAttribute('aria-pressed', chip.classList.contains('active') ? 'true' : 'false');
-    State.quizTypes = Array.from(document.querySelectorAll('.type-chip.active'))
+    State.quizTypes = Array.from(document.querySelectorAll('.type-chip[data-type].active'))
       .map(c => c.dataset.type);
   });
 });
+
+// Answer-input mode: pick from four, or type the word.
+document.querySelectorAll('.type-chip[data-input]').forEach(chip => {
+  chip.addEventListener('click', () => {
+    document.querySelectorAll('.type-chip[data-input]').forEach(c => {
+      const on = c === chip;
+      c.classList.toggle('active', on);
+      c.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    State.quizInput = chip.dataset.input;
+    applyInputMode();
+  });
+});
+
+/**
+ * Typing only works when the answer is an English word, so text mode greys out
+ * the "단어 → 뜻" chip rather than letting the engine silently drop it.
+ */
+function applyInputMode() {
+  const isText = State.quizInput === 'text';
+
+  document.querySelectorAll('.type-chip[data-type]').forEach(chip => {
+    const eligible = TEXT_ELIGIBLE_TYPES.includes(chip.dataset.type);
+    const blocked  = isText && !eligible;
+    chip.disabled = blocked;
+    if (blocked && chip.classList.contains('active')) {
+      State.autoOffTypes.push(chip.dataset.type);
+      chip.classList.remove('active');
+      chip.setAttribute('aria-pressed', 'false');
+    }
+    // Back in choice mode, restore what the switch turned off — the user
+    // never unticked it themselves.
+    if (!isText && State.autoOffTypes.includes(chip.dataset.type)) {
+      chip.classList.add('active');
+      chip.setAttribute('aria-pressed', 'true');
+    }
+  });
+  if (!isText) State.autoOffTypes = [];
+
+  // Never leave the user with nothing selected.
+  if (!document.querySelector('.type-chip[data-type].active')) {
+    const first = document.querySelector('.type-chip[data-type]:not([disabled])');
+    if (first) {
+      first.classList.add('active');
+      first.setAttribute('aria-pressed', 'true');
+    }
+  }
+
+  State.quizTypes = Array.from(document.querySelectorAll('.type-chip[data-type].active'))
+    .map(c => c.dataset.type);
+  document.getElementById('type-text-hint').classList.toggle('hidden', !isText);
+}
 
 document.getElementById('btn-setup-back').addEventListener('click', () => showScreen('home'));
 
@@ -3131,7 +3254,8 @@ document.getElementById('btn-start-quiz-go').addEventListener('click', async () 
   btn.textContent = '문제 만드는 중…';
 
   try {
-    const questions = await SnapEngine.buildQuiz({ scope, group, count, types: State.quizTypes });
+    const questions = await SnapEngine.buildQuiz({
+      scope, group, count, types: State.quizTypes, input: State.quizInput });
     if (questions.length < count) {
       // The pool ran out of distinct questions; don't pad with repeats.
       showToast(`단어가 부족해서 ${questions.length}문제로 낼게요`, 3000);
@@ -3173,14 +3297,21 @@ function renderQuestion() {
   document.getElementById('progress-fill').style.width  = `${Math.round((idx / total) * 100)}%`;
 
   // Type badge
-  document.getElementById('quiz-type-badge').textContent = q.badge || `유형 ${q.type} — ${TYPE_LABELS[q.type] || ''}`;
+  document.getElementById('quiz-type-badge').textContent = q.badge
+    || `유형 ${q.type} — ${TYPE_LABELS[q.type] || ''}${q.input === 'text' ? ' (직접 입력)' : ''}`;
 
   // Prompt
   document.getElementById('quiz-prompt-label').textContent = q.promptLabel;
   document.getElementById('quiz-prompt-text').textContent  = q.promptText;
 
-  // Choices
-  const choicesEl = document.getElementById('quiz-choices');
+  // Answer area — four buttons, or one input box
+  const isText     = q.input === 'text';
+  const choicesEl  = document.getElementById('quiz-choices');
+  const textWrap   = document.getElementById('quiz-text-answer');
+  document.getElementById('quiz-text-wrap').classList.toggle('hidden', !isText);
+  choicesEl.classList.toggle('hidden', isText);
+  document.getElementById('quiz-answer-reveal').classList.add('hidden');
+
   choicesEl.innerHTML = '';
   q.choices.forEach((choice, i) => {
     const btn = document.createElement('button');
@@ -3196,10 +3327,18 @@ function renderQuestion() {
 
   // Reset selection; show the (disabled) check button, hide feedback & next
   State.selectedChoice = null;
+  State.textAnswered   = false;
   resetQuizFeedback();
   const checkBtn = document.getElementById('btn-check-answer');
   checkBtn.classList.remove('hidden');
   checkBtn.disabled = true;
+
+  if (isText) {
+    textWrap.value = '';
+    textWrap.disabled = false;
+    textWrap.classList.remove('correct', 'wrong');
+    // Don't autofocus: on a phone the keyboard would cover the question.
+  }
   document.getElementById('btn-next-question').classList.add('hidden');
 
   // Scroll to top
@@ -3224,12 +3363,14 @@ function selectChoice(chosenIdx) {
   document.getElementById('btn-check-answer').disabled = false;
 }
 
-// Step 2: confirm the picked choice and grade it
+// Step 2: confirm the answer and grade it
 async function gradeAnswer() {
+  const q = State.currentQuiz[State.quizIndex];
+  if (q.input === 'text') return gradeTextAnswer(q);
+
   const chosenIdx = State.selectedChoice;
   if (chosenIdx == null) return;
 
-  const q       = State.currentQuiz[State.quizIndex];
   const correct = chosenIdx === q.answerIndex;
 
   // Hide the check button; lock in the answer
@@ -3266,14 +3407,67 @@ async function gradeAnswer() {
     : `오답이에요. 정답은 "${q.choices[q.answerIndex]}" 예요.`);
 }
 
-function showQuizFeedback(correct) {
+// Grade a typed answer. Spelling is the point, so the match is exact-ish —
+// but a single fumble on a longer word is forgiven and flagged as "아깝다"
+// with the right spelling shown, rather than marked wrong outright.
+async function gradeTextAnswer(q) {
+  if (State.textAnswered) return;
+  const inputEl = document.getElementById('quiz-text-answer');
+  const typed   = inputEl.value.trim();
+  if (!typed) return;
+  State.textAnswered = true;
+
+  const verdict = SnapEngine.checkTextAnswer(q, typed);
+
+  const checkBtn = document.getElementById('btn-check-answer');
+  checkBtn.classList.add('hidden');
+  checkBtn.disabled = true;
+  inputEl.disabled = true;
+  inputEl.classList.add(verdict.correct ? 'correct' : 'wrong');
+
+  try { await SnapEngine.recordAnswer(q.wordId, verdict.correct); } catch(_) {}
+
+  // Show the right spelling whenever what they typed wasn't it.
+  const revealEl = document.getElementById('quiz-answer-reveal');
+  if (!verdict.exact) {
+    revealEl.textContent = `정답: ${q.answer}`;
+    revealEl.classList.remove('hidden');
+  }
+
+  if (verdict.correct) {
+    State.correctCount++;
+    showQuizFeedback(true, verdict.exact ? null : '아깝다! 철자 하나만 더 조심 ✏️');
+  } else {
+    State.wrongWords.push({ word: q.word.word, meaning: q.word.meaning });
+    showQuizFeedback(false);
+  }
+
+  document.getElementById('btn-next-question').classList.remove('hidden');
+  announce(verdict.correct
+    ? (verdict.exact ? '정답이에요! 잘했어요!' : `정답으로 할게요. 바른 철자는 "${q.answer}" 예요.`)
+    : `오답이에요. 정답은 "${q.answer}" 예요.`);
+}
+
+// Enable the check button as soon as something is typed; Enter submits.
+document.getElementById('quiz-text-answer').addEventListener('input', (e) => {
+  document.getElementById('btn-check-answer').disabled = !e.target.value.trim();
+});
+document.getElementById('quiz-text-answer').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const nextBtn = document.getElementById('btn-next-question');
+  if (!nextBtn.classList.contains('hidden')) { nextBtn.click(); return; }
+  gradeAnswer();
+});
+
+function showQuizFeedback(correct, note) {
   const emojiEl  = document.getElementById('feedback-emoji');
   const textEl   = document.getElementById('feedback-text');
   const starsEl  = document.getElementById('reward-stars');
 
   if (correct) {
-    emojiEl.textContent = '⭕';
-    textEl.textContent  = '정답! 잘했어요! 👏';
+    emojiEl.textContent = note ? '🙆' : '⭕';
+    textEl.textContent  = note || '정답! 잘했어요! 👏';
     if (State.rewards) {
       starsEl.textContent = '⭐⭐⭐';
       starsEl.style.display = 'block';
@@ -3388,6 +3582,7 @@ document.getElementById('btn-retry').addEventListener('click', async () => {
           group: State.quizGroup,
           count: State.currentQuiz.length,
           types: State.quizTypes,
+          input: State.quizInput,
         });
     State.currentQuiz  = questions;
     State.quizIndex    = 0;
@@ -3410,6 +3605,7 @@ document.getElementById('btn-retry-review').addEventListener('click', async () =
       scope: 'review',
       count: State.currentQuiz.length,
       types: State.quizTypes,
+      input: State.quizInput,
     });
     State.currentQuiz  = questions;
     State.quizIndex    = 0;

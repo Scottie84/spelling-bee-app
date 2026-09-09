@@ -106,6 +106,34 @@ async function unitTests() {
   const smallQuiz = await SnapEngine.buildQuiz({ scope: 'all', count: 4, types: ['A', 'B'] });
   ok(smallQuiz.length === 4, `buildQuiz honours a count below the pool size (got ${smallQuiz.length}/4)`);
 
+  // --- short-answer (text input) questions ---
+  const textQuiz = await SnapEngine.buildQuiz(
+    { scope: 'all', count: 6, types: ['A', 'B', 'C', 'D'], input: 'text' });
+  ok(textQuiz.every(q => q.input === 'text'), 'input:text marks every question as typed');
+  ok(textQuiz.every(q => q.type !== 'B'),
+     `word->meaning is dropped from a typed quiz (types: ${[...new Set(textQuiz.map(q => q.type))].join(',')})`);
+  ok(textQuiz.every(q => q.answer && q.acceptable.length > 0), 'each typed question carries its answer');
+  ok(textQuiz.every(q => /쓰세요/.test(q.promptLabel)), 'typed prompts say 쓰세요, not 고르세요');
+  const choiceQuiz = await SnapEngine.buildQuiz({ scope: 'all', count: 4, types: ['A'] });
+  ok(choiceQuiz.every(q => q.input === 'choice' && q.choices.length === 4),
+     'choice mode is unchanged and still the default');
+
+  // Grading: exact, forgiven typo, and plain wrong.
+  const tq = textQuiz.find(q => q.answer === 'quickly') || textQuiz[0];
+  const ans = tq.answer;
+  ok(SnapEngine.checkTextAnswer(tq, ans).correct, `"${ans}" is graded correct`);
+  ok(SnapEngine.checkTextAnswer(tq, `  ${ans.toUpperCase()} `).exact,
+     'case and surrounding space are ignored');
+  const oneOff = ans.slice(0, -2) + ans.slice(-1); // drop a letter
+  const lenient = SnapEngine.checkTextAnswer(tq, oneOff);
+  ok(lenient.correct && !lenient.exact,
+     `a single typo ("${oneOff}") counts but is flagged as inexact`);
+  ok(!SnapEngine.checkTextAnswer(tq, 'zzzzzzzz').correct, 'an unrelated word is wrong');
+  ok(!SnapEngine.checkTextAnswer(tq, '').correct, 'an empty answer is wrong');
+  // Short words get no typo budget — one letter makes a different word.
+  const shortQ = { answer: 'cat', acceptable: ['cat'] };
+  ok(!SnapEngine.checkTextAnswer(shortQ, 'cut').correct, 'short words are graded strictly');
+
   // --- local backup snapshots ---
   // The whole point: a wipe must be survivable. Node has no IndexedDB or
   // localStorage, so this exercises the in-memory snapshot fallback.

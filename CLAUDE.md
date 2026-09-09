@@ -45,6 +45,8 @@ python main.py             # OpenRouter 연결 스모크 테스트
 
 따라서 **추출 프롬프트나 비전 모델 목록(`VISION_MODELS`)을 바꿀 때는 `engine.js`와 `api/extract.js` 두 곳을 함께 수정**해야 한다 (검증은 `api/verify.js`). 무료 비전 모델은 심하게 스로틀링되므로 양쪽 모두 다중 패스 + 지수 백오프 재시도 체인을 갖고 있다.
 
+**퀴즈 문제 유형과 답 입력 방식**: 유형은 A(뜻→단어) B(단어→뜻) C(빈칸 채우기) D(유의어/반의어) 네 가지이고, 여기에 직교하는 축으로 `buildQuiz({ input })`가 있다 — `'choice'`(기본, 4지선다)와 `'text'`(주관식 직접 입력). `'text'`는 답이 영어 단어인 유형만 낼 수 있어서 B를 자동으로 걸러낸다(`TEXT_TYPES`), 지문 말끝을 "고르세요"→"쓰세요"로 바꾸고, 오답 보기를 만들지 않으므로 단어가 적은 단어장에서도 실패하지 않는다. 채점은 `checkTextAnswer(question, typed)` — 대소문자·공백·양끝 문장부호를 무시하고, 4~7자는 오타 1개, 8자 이상은 2개까지 정답으로 인정하되 `exact:false`로 표시해 UI가 바른 철자를 보여준다(3자 이하는 관용 없음 — 한 글자가 다른 단어가 되므로). C유형은 예문에서 변형형이 빈칸이 되므로 원형과 변형형 둘 다 `acceptable`에 담는다. 설정 화면에서 '직접 입력'을 고르면 B 칩이 비활성화되고, 되돌리면 자동으로 꺼졌던 유형만 복원된다(사용자가 직접 끈 건 그대로 둔다).
+
 **데이터**: 단어장은 Supabase `english_words` 테이블 (컬럼: id, word, pos, meaning, example, syn, ant, group_name, added_at, stats jsonb). anon 키에 전체 읽기/쓰기를 허용하는 RLS — 로그인 없는 신뢰 모델. Supabase 미설정 시 IndexedDB/localStorage 폴백.
 
 **로컬 백업 스냅샷**: Supabase는 Free 플랜이라 백업이 없다. 그래서 엔진이 단어장 변경 시마다 기기에 전체 사본을 남긴다 — 별도 IndexedDB `SnapQuizBackups`(스토어 `snapshots`), 없으면 localStorage, Node에서는 인메모리. 단어 저장소와 **다른 DB**라서 테이블을 통째로 비워도 사본은 남는다. 추가·수정·가져오기 후에, 그리고 삭제·전체삭제·그룹병합 **직전에** 찍는다. 최근 10개를 굴리되 가장 큰 스냅샷은 절대 밀려나지 않는다(전체 삭제 후 잔변경 몇 번으로 유실되는 걸 막기 위함). API는 `snapshotNow(reason)` / `listBackups()` / `restoreBackup(id)`이고, 복원은 id 기준 upsert라 **합쳐질 뿐 지우지 않는다**. UI는 설정 → 🛟 백업에서 되살리기. 스냅샷 실패는 로그만 남기고 삼킨다 — 백업 때문에 저장이 깨지면 안 된다.

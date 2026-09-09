@@ -1168,6 +1168,101 @@ async function testKidUXAndA11y(browser) {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
+// TEST SHORT-ANSWER: the typed-answer mode end to end
+// ---------------------------------------------------------------------------
+
+async function testShortAnswer(browser) {
+  section('TEST SHORT-ANSWER: Typed answers');
+  const { page, context } = await openPage(browser);
+  await seedWords(page);
+
+  await page.click('#btn-start-quiz');
+  await page.waitForTimeout(300);
+
+  // Default is unchanged: pick from four.
+  ok('Choice mode is the default',
+     (await page.$eval('.type-chip[data-input].active', el => el.dataset.input)) === 'choice');
+  ok('word->meaning chip starts enabled',
+     !(await page.$eval('.type-chip[data-type="B"]', el => el.disabled)));
+
+  // Switching to typed answers greys out the type that can't be typed.
+  await page.click('.type-chip[data-input="text"]');
+  await page.waitForTimeout(150);
+  ok('word->meaning is disabled in typed mode',
+     await page.$eval('.type-chip[data-type="B"]', el => el.disabled));
+  ok('word->meaning is deselected in typed mode',
+     !(await page.$eval('.type-chip[data-type="B"]', el => el.classList.contains('active'))));
+  ok('Hint explains why', !(await page.$eval('#type-text-hint', el => el.classList.contains('hidden'))));
+
+  // Going back restores what the switch turned off.
+  await page.click('.type-chip[data-input="choice"]');
+  await page.waitForTimeout(150);
+  ok('word->meaning comes back in choice mode',
+     await page.$eval('.type-chip[data-type="B"]', el => el.classList.contains('active')));
+
+  // Play a typed quiz.
+  await page.click('.type-chip[data-input="text"]');
+  await page.click('.count-chip[data-count="5"]');
+  await page.click('#btn-start-quiz-go');
+  await page.waitForSelector('#screen-quiz.active', { timeout: 8000 });
+
+  ok('Choice buttons hidden in typed mode',
+     await page.$eval('#quiz-choices', el => el.classList.contains('hidden')));
+  ok('Text input shown in typed mode',
+     !(await page.$eval('#quiz-text-wrap', el => el.classList.contains('hidden'))));
+  ok('Prompt asks the child to write',
+     /쓰세요/.test(await page.$eval('#quiz-prompt-label', el => el.textContent)));
+  ok('Badge marks the question as typed',
+     /직접 입력/.test(await page.$eval('#quiz-type-badge', el => el.textContent)));
+  ok('Check button disabled while the box is empty',
+     await page.$eval('#btn-check-answer', el => el.disabled));
+  ok('Spellcheck and autocorrect are off (it is a spelling test)',
+     await page.$eval('#quiz-text-answer',
+       el => el.spellcheck === false && el.getAttribute('autocorrect') === 'off'
+             && el.getAttribute('autocapitalize') === 'off'));
+
+  // Exact answer.
+  const answer = await page.evaluate(() => State.currentQuiz[State.quizIndex].answer);
+  await page.fill('#quiz-text-answer', answer);
+  ok('Check button enables once something is typed',
+     !(await page.$eval('#btn-check-answer', el => el.disabled)));
+  await page.click('#btn-check-answer');
+  await page.waitForTimeout(300);
+  ok('Exact answer is marked correct',
+     /정답/.test(await page.$eval('#feedback-text', el => el.textContent)));
+  ok('No spelling reveal when the answer was exact',
+     await page.$eval('#quiz-answer-reveal', el => el.classList.contains('hidden')));
+
+  // One typo — accepted, but the right spelling is shown. Submitted with Enter.
+  await page.click('#btn-next-question');
+  await page.waitForTimeout(200);
+  const a2 = await page.evaluate(() => State.currentQuiz[State.quizIndex].answer);
+  await page.fill('#quiz-text-answer', a2.slice(0, -2) + a2.slice(-1));
+  await page.press('#quiz-text-answer', 'Enter');
+  await page.waitForTimeout(300);
+  ok('A single typo still counts', /아깝다/.test(await page.$eval('#feedback-text', el => el.textContent)));
+  ok('The correct spelling is revealed after a typo',
+     (await page.$eval('#quiz-answer-reveal', el => el.textContent)).includes(a2));
+
+  // Plain wrong.
+  await page.click('#btn-next-question');
+  await page.waitForTimeout(200);
+  const a3 = await page.evaluate(() => State.currentQuiz[State.quizIndex].answer);
+  await page.fill('#quiz-text-answer', 'zzzzzzzz');
+  await page.click('#btn-check-answer');
+  await page.waitForTimeout(300);
+  ok('An unrelated answer is wrong', /다시/.test(await page.$eval('#feedback-text', el => el.textContent)));
+  ok('The answer is revealed when wrong',
+     (await page.$eval('#quiz-answer-reveal', el => el.textContent)).includes(a3));
+
+  const score = await page.evaluate(() => State.correctCount);
+  ok('Score counts the exact answer and the forgiven typo', score === 2, `got ${score}`);
+
+  await page.evaluate(() => window.SnapEngine.clearAll());
+  await context.close();
+}
+
+// ---------------------------------------------------------------------------
 // TEST BACKUP: local snapshots survive a wipe and restore through the UI
 // ---------------------------------------------------------------------------
 
@@ -1394,6 +1489,7 @@ async function main() {
     await testEdgeCases(browser);
     await testKidUXAndA11y(browser);
     await testRecordAnswer(browser);
+    await testShortAnswer(browser);
     await testBackups(browser);
     await testLiveExtraction(browser);
   } catch (err) {
