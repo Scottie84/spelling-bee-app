@@ -15,13 +15,16 @@
 
 const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 // Keep in sync with engine.js (VISION_MODELS).
+// nemotron-3.5-super-vl caught a misspelling, an intruder and a missing word
+// 2/2 in the verify probe; nemotron-omni missed the missing word both times.
 const VISION_MODELS = [
-  'dots-studio/dots-3-note-preview:free',
+  'nvidia/nemotron-3.5-super-vl:free',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+  'particle-ai/particle-1:free',
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
   // Paid safety net, tried only after every free model has failed.
-  // About $0.0007 a photo; the free chain has broken three times since June.
+  // About $0.0007 a photo; the free chain has broken four times since June.
   'google/gemini-2.5-flash-lite',
 ];
 
@@ -70,13 +73,15 @@ function parseVerdict(raw, wordList) {
 
   const checked = wordList.map((w) => {
     const hit = byWord.get(norm(w));
-    const status = hit && VALID.has(hit.status) ? hit.status : 'ok';
-    return {
-      word: w,
-      status,
-      suggestion:
-        status === 'spelling' && hit && hit.suggestion ? String(hit.suggestion).trim() : '',
-    };
+    let status = hit && VALID.has(hit.status) ? hit.status : 'ok';
+    let suggestion =
+      status === 'spelling' && hit && hit.suggestion ? String(hit.suggestion).trim() : '';
+    // A "correction" to the same word is not a correction. Mirrors engine.js.
+    if (status === 'spelling' && suggestion && norm(suggestion) === norm(w)) {
+      status = 'ok';
+      suggestion = '';
+    }
+    return { word: w, status, suggestion };
   });
 
   const inputSet = new Set(wordList.map(norm));

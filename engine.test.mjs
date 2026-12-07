@@ -194,6 +194,36 @@ async function unitTests() {
   await SnapEngine.addWords(FIXTURE, 'Chapter 11');
 }
 
+async function verifyParsingTest() {
+  console.log('\n=== UNIT: verify verdict parsing (stubbed model) ===');
+  const verdict = {
+    checked: [
+      { word: 'tentacle', status: 'spelling', suggestion: 'Tentacle' }, // "fix" to itself
+      { word: 'suctoin',  status: 'spelling', suggestion: 'suction' },  // a real fix
+      { word: 'elephant', status: 'not_in_image', suggestion: '' },
+    ],
+    missing: ['tide'],
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({ choices: [{ message: { content: JSON.stringify(verdict) } }] }),
+  });
+  SnapEngine.setApiKey('stub-key');
+  try {
+    const res = await SnapEngine.verifyExtraction('data:image/png;base64,AAAA', ['tentacle', 'suctoin', 'elephant']);
+    const by = Object.fromEntries(res.checked.map(c => [c.word, c]));
+    ok(by.tentacle.status === 'ok' && by.tentacle.suggestion === '',
+      `a "correction" to the same word counts as ok (got ${by.tentacle.status} "${by.tentacle.suggestion}")`);
+    ok(by.suctoin.status === 'spelling' && by.suctoin.suggestion === 'suction', 'a real misspelling keeps its suggestion');
+    ok(by.elephant.status === 'not_in_image', 'a word not in the image stays flagged');
+    ok(res.missing.length === 1 && res.missing[0] === 'tide', 'missing words pass through');
+  } finally {
+    globalThis.fetch = realFetch;
+    SnapEngine.setApiKey('');
+  }
+}
+
 async function liveExtractionTest() {
   console.log('\n=== LIVE: OpenRouter image extraction ===');
   const key = readEnvKey();
@@ -222,11 +252,15 @@ async function liveExtractionTest() {
 (async () => {
   try {
     await unitTests();
+    await verifyParsingTest();
     await liveExtractionTest();
   } catch (err) {
     fail++;
     console.error('\nFATAL:', err);
   }
   console.log(`\n=== RESULT: ${pass} passed, ${fail} failed ===`);
-  process.exit(fail ? 1 : 0);
+  // Not process.exit(): on Windows it can abort Node (libuv UV_HANDLE_CLOSING
+  // assertion) while fetch's keep-alive socket is still closing after a fast
+  // first-try extraction. Setting exitCode lets the process wind down itself.
+  process.exitCode = fail ? 1 : 0;
 })();

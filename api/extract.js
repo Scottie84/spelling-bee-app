@@ -15,19 +15,22 @@
 const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 // Tried in order. Free vision models are heavily rate-limited (429), so we keep
 // several working fallbacks. Keep in sync with engine.js (VISION_MODELS).
-// dots-3 is the one free vision model that answers reliably; nemotron-omni is
-// much faster but intermittently returns an empty message, which the retry
-// sweep absorbs. The Gemma "free" models share an upstream pool that is 429
-// most of the day, so they are a long shot. Free vision models have gone away
-// three times since June, so a paid model backstops the chain — it only runs
-// when every free one has already failed.
+// nemotron-3.5-super-vl read a real 15-word page 3/3 (3-15s); it replaced
+// dots-3, retired from OpenRouter by 2026-12-07. nemotron-omni is fast but
+// often answers with blank "word" fields, which the retry sweep absorbs.
+// particle-1 reads well but is frequently 429, and each 429 takes ~8s, so it
+// sits behind the two Nemotrons. The Gemma "free" models share an upstream
+// pool that is 429 most of the day, so they are a long shot. Free vision
+// models have gone away four times since June, so a paid model backstops the
+// chain — it only runs when every free one has already failed.
 const VISION_MODELS = [
-  'dots-studio/dots-3-note-preview:free',
+  'nvidia/nemotron-3.5-super-vl:free',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+  'particle-ai/particle-1:free',
   'google/gemma-4-31b-it:free',
   'google/gemma-4-26b-a4b-it:free',
   // Paid safety net, tried only after every free model has failed.
-  // About $0.0007 a photo; the free chain has broken three times since June.
+  // About $0.0007 a photo; the free chain has broken four times since June.
   'google/gemini-2.5-flash-lite',
 ];
 
